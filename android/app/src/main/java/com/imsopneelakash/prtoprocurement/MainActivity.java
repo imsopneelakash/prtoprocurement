@@ -312,8 +312,6 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> Toast.makeText(MainActivity.this,
                     "Download failed: " + filename, Toast.LENGTH_LONG).show());
         }
-    }
-
 
         /**
          * Native offline OCR (ML Kit, model bundled in the APK).
@@ -419,6 +417,7 @@ public class MainActivity extends Activity {
             }
             return out.toString();
         }
+    }
 
     private void saveToDownloads(String filename, String mimeType, byte[] bytes)
             throws Exception {
