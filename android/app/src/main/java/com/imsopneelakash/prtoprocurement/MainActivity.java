@@ -1,6 +1,9 @@
 package com.imsopneelakash.prtoprocurement;
 
 import android.app.Activity;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Rect;
 import android.app.DownloadManager;
 import android.content.ContentValues;
 import android.content.Intent;
@@ -25,9 +28,18 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Toast;
 
+import com.google.mlkit.vision.common.InputImage;
+import com.google.mlkit.vision.text.Text;
+import com.google.mlkit.vision.text.TextRecognition;
+import com.google.mlkit.vision.text.TextRecognizer;
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
+
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 /**
  * PR to Procurement — Android wrapper.
@@ -164,6 +176,10 @@ public class MainActivity extends Activity {
         if (savedInstanceState != null) {
             webView.restoreState(savedInstanceState);
         } else {
+            // Drop the HTTP cache on each cold start so a web upgrade is
+            // never masked by a stale cached page. Cookies and DOM
+            // storage (the Supabase login session) are untouched.
+            webView.clearCache(true);
             webView.loadUrl(APP_URL);
         }
     }
@@ -192,7 +208,8 @@ public class MainActivity extends Activity {
     private static String jsString(String value) {
         if (value == null) return "''";
         return "'" + value.replace("\\", "\\\\").replace("'", "\\'")
-                .replace("\n", "\\n").replace("\r", "\\r") + "'";
+                .replace("\n", "\\n").replace("\r", "\\r")
+                .replace("\t", " ") + "'";
     }
 
     @Override
@@ -296,6 +313,112 @@ public class MainActivity extends Activity {
                     "Download failed: " + filename, Toast.LENGTH_LONG).show());
         }
     }
+
+
+        /**
+         * Native offline OCR (ML Kit, model bundled in the APK).
+         * The web page sends the photo as JPEG base64; recognized text is
+         * returned via window.__ocrResult(id, text), errors via
+         * window.__ocrError(id, message). Lines are regrouped into table
+         * rows by vertical position so the web parser sees
+         * "name qty UoM date" on one line.
+         */
+        @JavascriptInterface
+        public void ocrImage(final String base64, final String callbackId) {
+            new Thread(() -> {
+                try {
+                    byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+                    BitmapFactory.Options bounds = new BitmapFactory.Options();
+                    bounds.inJustDecodeBounds = true;
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+                    int sample = 1;
+                    while (Math.max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 1600) {
+                        sample *= 2;
+                    }
+                    BitmapFactory.Options opts = new BitmapFactory.Options();
+                    opts.inSampleSize = sample;
+                    Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+                    if (bitmap == null) {
+                        throw new Exception("Could not decode the photo image.");
+                    }
+                    TextRecognizer recognizer = TextRecognition.getClient(
+                            TextRecognizerOptions.DEFAULT_OPTIONS);
+                    recognizer.process(InputImage.fromBitmap(bitmap, 0))
+                            .addOnSuccessListener(result -> {
+                                String text = rowsFromText(result);
+                                recognizer.close();
+                                deliverOcr(callbackId, text, null);
+                            })
+                            .addOnFailureListener(e -> {
+                                recognizer.close();
+                                deliverOcr(callbackId, null,
+                                        "Phone OCR failed: " + e.getMessage());
+                            });
+                } catch (Exception e) {
+                    deliverOcr(callbackId, null, "Phone OCR failed: " + e.getMessage());
+                }
+            }).start();
+        }
+
+        private void deliverOcr(final String callbackId, final String text,
+                                final String error) {
+            runOnUiThread(() -> {
+                String js = (error == null)
+                        ? "window.__ocrResult && window.__ocrResult("
+                                + jsString(callbackId) + "," + jsString(text) + ");"
+                        : "window.__ocrError && window.__ocrError("
+                                + jsString(callbackId) + "," + jsString(error) + ");";
+                webView.evaluateJavascript(js, null);
+            });
+        }
+
+        /** Group recognized lines into rows by vertical overlap. */
+        private String rowsFromText(Text result) {
+            class Line {
+                final String text; final Rect box;
+                Line(String t, Rect b) { text = t; box = b; }
+            }
+            List<Line> lines = new ArrayList<>();
+            for (Text.TextBlock block : result.getTextBlocks()) {
+                for (Text.Line line : block.getLines()) {
+                    Rect box = line.getBoundingBox();
+                    if (box != null && !line.getText().trim().isEmpty()) {
+                        lines.add(new Line(line.getText().trim(), box));
+                    }
+                }
+            }
+            if (lines.isEmpty()) return result.getText();
+            Collections.sort(lines, (a, b) -> {
+                int dy = a.box.centerY() - b.box.centerY();
+                return dy != 0 ? dy : a.box.left - b.box.left;
+            });
+            StringBuilder out = new StringBuilder();
+            List<Line> row = new ArrayList<>();
+            int rowCenterY = Integer.MIN_VALUE;
+            int rowHeight = 0;
+            for (Line line : lines) {
+                int tolerance = Math.max(8, (int) (Math.max(rowHeight, line.box.height()) * 0.6));
+                if (!row.isEmpty() && Math.abs(line.box.centerY() - rowCenterY) > tolerance) {
+                    Collections.sort(row, (a, b) -> a.box.left - b.box.left);
+                    for (int i = 0; i < row.size(); i++) {
+                        if (i > 0) out.append(' ');
+                        out.append(row.get(i).text);
+                    }
+                    out.append('\n');
+                    row.clear();
+                    rowHeight = 0;
+                }
+                row.add(line);
+                rowCenterY = line.box.centerY();
+                rowHeight = Math.max(rowHeight, line.box.height());
+            }
+            Collections.sort(row, (a, b) -> a.box.left - b.box.left);
+            for (int i = 0; i < row.size(); i++) {
+                if (i > 0) out.append(' ');
+                out.append(row.get(i).text);
+            }
+            return out.toString();
+        }
 
     private void saveToDownloads(String filename, String mimeType, byte[] bytes)
             throws Exception {

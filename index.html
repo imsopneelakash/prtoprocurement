@@ -555,7 +555,7 @@
         </div>
 
         <div id="authMsg" class="file-status" role="alert"></div>
-        <p class="auth-credit">Designed &amp; Developed by <strong>MD Akash Rahman</strong></p>
+        <p class="auth-credit">Designed &amp; Developed by <strong>MD Akash Rahman</strong><br />Version 1.1</p>
       </div>
     </div>
 
@@ -600,6 +600,7 @@
         <div class="side-foot">
           <div class="side-note"><strong>Live system.</strong> Data is saved in the shared database and visible to the approved Procurement team.</div>
           <div class="credit">Designed &amp; Developed by<br /><strong>MD Akash Rahman</strong></div>
+          <div class="credit" id="appVersion" style="opacity:.75">Version 1.1</div>
         </div>
       </aside>
       <div class="scrim" id="scrim"></div>
@@ -3531,12 +3532,84 @@
           });
         });
       }
+
+      /* ----- native phone OCR (Android app, ML Kit, fully offline) -----
+         Tesseract.js must download its worker/core/language data from a
+         CDN before it can read anything; on a slow phone connection that
+         download can fail or time out and the upload looks blank. The
+         Android app therefore reads photos natively and hands the text
+         back through this bridge. Desktop/web keep Tesseract as fallback. */
+      var lastOcrEngine = "";
+      var ocrCallbacks = {};
+      var ocrSeq = 0;
+      window.__ocrResult = function (id, text) {
+        var c = ocrCallbacks[id];
+        if (c) { delete ocrCallbacks[id]; c.resolve(text || ""); }
+      };
+      window.__ocrError = function (id, message) {
+        var c = ocrCallbacks[id];
+        if (c) { delete ocrCallbacks[id]; c.reject(new Error(message || "Phone OCR failed.")); }
+      };
+      function hasNativeOcr() {
+        return !!(window.AndroidBridge && typeof AndroidBridge.ocrImage === "function");
+      }
+      function sourceToJpegBase64(source) {
+        var draw = function (img, w, h) {
+          var scale = Math.min(1, 2200 / w);
+          var canvas = document.createElement("canvas");
+          canvas.width = Math.max(1, Math.round(w * scale));
+          canvas.height = Math.max(1, Math.round(h * scale));
+          var ctx = canvas.getContext("2d");
+          ctx.fillStyle = "#fff";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          return canvas.toDataURL("image/jpeg", 0.92).split(",")[1];
+        };
+        if (source && source.tagName === "CANVAS") {
+          return Promise.resolve(draw(source, source.width, source.height));
+        }
+        var viaBitmap = (typeof createImageBitmap !== "undefined")
+          ? createImageBitmap(source).then(function (bmp) { return draw(bmp, bmp.width, bmp.height); })
+          : Promise.reject(new Error("no bitmap"));
+        return viaBitmap.catch(function () {
+          return new Promise(function (resolve, reject) {
+            var url = URL.createObjectURL(source);
+            var img = new Image();
+            img.onload = function () { URL.revokeObjectURL(url); resolve(draw(img, img.naturalWidth, img.naturalHeight)); };
+            img.onerror = function () { URL.revokeObjectURL(url); reject(new Error("Could not open the photo.")); };
+            img.src = url;
+          });
+        });
+      }
+      function nativeOcr(source, label) {
+        setStatus("deptStatus", "info", "Reading " + esc(label) +
+          " with the phone's built-in OCR (offline, no download)…");
+        return sourceToJpegBase64(source).then(function (b64) {
+          return new Promise(function (resolve, reject) {
+            var id = "ocr" + (++ocrSeq);
+            var timer = setTimeout(function () {
+              delete ocrCallbacks[id];
+              reject(new Error("Phone OCR timed out after 60 seconds."));
+            }, 60000);
+            ocrCallbacks[id] = {
+              resolve: function (t) { clearTimeout(timer); resolve(t); },
+              reject: function (e) { clearTimeout(timer); reject(e); }
+            };
+            try { AndroidBridge.ocrImage(b64, id); }
+            catch (e) { delete ocrCallbacks[id]; clearTimeout(timer); reject(e); }
+          });
+        }).then(function (text) {
+          lastOcrEngine = "phone OCR";
+          return text;
+        });
+      }
       function ocrOnce(source, psm, label) {
         return loadTesseract().then(function () {
           setStatus("deptStatus", "info", "Running OCR on " + esc(label) +
             " — the first run downloads the reader, this can take a little while on a phone…");
           return withTimeout(Tesseract.createWorker("eng", 1, {
             workerPath: "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js",
+            workerBlobURL: true,
             corePath: "https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.0",
             langPath: "https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng/4.0.0_best_int",
             logger: function (m) {
@@ -3563,11 +3636,29 @@
         });
       }
       function ocrImage(source, label) {
+        if (hasNativeOcr()) {
+          return nativeOcr(source, label).catch(function () { return ocrOnce(source, 4, label); });
+        }
         return ocrOnce(source, 4, label);
       }
       /* Photo: try the prepared image first; if no item row is found,
          retry the original photo and another page mode before giving up. */
       function ocrDeptPhoto(file) {
+        if (hasNativeOcr()) {
+          return nativeOcr(file, "the PR photo").then(function (text) {
+            if (text && text.replace(/\s/g, "").length >= 40) return text;
+            throw new Error("Phone OCR read almost no text from this photo.");
+          }).catch(function (err) {
+            setStatus("deptStatus", "info", "Phone OCR could not read this photo (" +
+              esc(err && err.message ? err.message : "unknown error") +
+              "). Trying the web OCR reader instead — its first run downloads the reader, this can take a while…");
+            return ocrDeptPhotoWeb(file);
+          });
+        }
+        return ocrDeptPhotoWeb(file);
+      }
+      function ocrDeptPhotoWeb(file) {
+        lastOcrEngine = "web OCR";
         return preprocessForOcr(file).catch(function () { return null; }).then(function (prepared) {
           var attempts = [
             { src: file, psm: 4, label: "the PR photo" },
@@ -3667,7 +3758,8 @@
               "Please try a straighter, closer photo of the department PR (or its PDF), or type the items in Review &amp; Match below. " +
               "The text that was read is shown under \u201cExtracted text\u201d.", "err");
           } else {
-            applyParsedPR(parsed, "Extracted from <strong>" + esc(f.name) + "</strong>: " + esc(found.join(" · ")) +
+            applyParsedPR(parsed, "Extracted from <strong>" + esc(f.name) + "</strong>" +
+              (lastOcrEngine ? " by " + lastOcrEngine : "") + ": " + esc(found.join(" · ")) +
               ". Please check every field in Review &amp; Match — extraction can misread, and unmatched products stay flagged until they are in your cost master.", "ok");
           }
         }).catch(function (err) {

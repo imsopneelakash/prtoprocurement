@@ -10,8 +10,8 @@ android {
         applicationId 'com.imsopneelakash.prtoprocurement'
         minSdk 24
         targetSdk 35
-        versionCode 1
-        versionName '1.0'
+        versionCode 2
+        versionName '1.1'
     }
 
     // Stable debug signing key so updates install over previous versions.
@@ -47,4 +47,10 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+}
+
+dependencies {
+    // Bundled ML Kit text recognition: model ships inside the APK, so
+    // department PR photo OCR works offline with no CDN download.
+    implementation 'com.google.mlkit:text-recognition:16.0.1'
 }
