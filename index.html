@@ -3357,25 +3357,69 @@
         if (delSeg) out.delivery = findDateIn(delSeg[1]);
         /* item lines: [SI] Name Qty UoM [Delivery Date] [Remark] */
         var uomPat = "PC|PCS|KG|GM|G|LTR|L|ML|BOX|CTN|CARTON|JOB|LOT|SET|PACK|PKT|UNIT|NOS|ROLL|BAG|BOTTLE|JAR";
-        lines.forEach(function (line) {
-          if (/^(total|si\b|item name|quantity|approvals|general information)/i.test(line)) return;
-          if (/purchase requisition|ultimate organic|procurement policy/i.test(line)) return;
-          var re = new RegExp("^(?:\\d{1,2}[\\.\\)]?\\s+)?(.{3,}?)\\s+([\\d,]+(?:\\.\\d+)?)\\s+(" + uomPat + ")\\b(.*)$", "i");
-          var mm = line.match(re);
-          if (!mm) return;
-          var name = mm[1].replace(/^[-–—\s]+/, "").trim();
+        var uomFix = { PG: "PC", PE: "PC", "P€": "PC", PCS: "PC", NOS: "PC" };
+        function cleanQty(q) { return String(q).replace(/[Oo]/g, "0").replace(/[lI|]/g, "1").replace(/,/g, ""); }
+        function pushItem(name, qty, uom, rest) {
+          name = String(name || "").replace(/^[-–—|\s]+|[-–—|\s]+$/g, "").replace(/^\d{1,2}[\.\)]?\s+/, "").trim();
           if (!/[a-z]/i.test(name) || /^(total|quantity|item)/i.test(name)) return;
-          if (/(requested by|product category|procurement contact|from|priority|domestic|foreign)/i.test(name)) return;
-          var rest = (mm[4] || "").trim();
+          if (/(requested by|product category|procurement contact|priority|domestic|foreign|possible delivery)/i.test(name)) return;
+          rest = String(rest || "").trim();
           var dDate = findDateIn(rest);
           var remark = rest
             .replace(/(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)?,?\s*(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},?\s+\d{4}/i, "")
             .replace(/\d{1,2}[-\s](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[-\s,]+\d{2,4}/i, "")
             .replace(/^[-–—|,\s]+|[-–—|,\s]+$/g, "").trim();
-          out.items.push({ name: name, qty: mm[2].replace(/,/g, ""), uom: mm[3].toUpperCase(),
-            remark: remark === "-" ? "" : remark, delivery: dDate });
+          uom = String(uom || "").toUpperCase();
+          out.items.push({ name: name, qty: cleanQty(qty), uom: uomFix[uom] || uom,
+            remark: /[a-z0-9]/i.test(remark) ? remark : "", delivery: dDate });
           if (dDate && !out.delivery) out.delivery = dDate;
+        }
+        lines.forEach(function (line) {
+          if (/^(total|si\b|item name|quantity|approvals|general information)/i.test(line)) return;
+          if (/purchase requisition|ultimate organic|procurement policy/i.test(line)) return;
+          /* greedy name: the LAST qty+UoM on the line is the quantity, so a
+             size inside the name ("Ghee 500 gm 780 PC") is not misread */
+          var re = new RegExp("^(?:\\d{1,2}[\\.\\)]?\\s+)?(.{3,})\\s+([\\d][\\d,OolI]*(?:\\.\\d+)?)(?:\\s+(" + uomPat + "|PG|PE)|(PC|PCS))\\b(.*)$", "i");
+          var mm = line.match(re);
+          if (!mm) return;
+          pushItem(mm[1], mm[2], mm[3] || mm[4], mm[5] || "");
         });
+        /* OCR of a table photo often puts each cell on its own line:
+           SI / name / qty / UoM / date. Rebuild rows from that shape. */
+        if (!out.items.length) {
+          for (var ci = 0; ci < lines.length; ci++) {
+            var qm = lines[ci].match(/^([\d][\d,OolI]*)$/);
+            var um = lines[ci + 1] && lines[ci + 1].match(new RegExp("^(" + uomPat + "|PG|PE)\\b(.*)$", "i"));
+            if (qm && um && ci >= 1) {
+              var nm = lines[ci - 1];
+              if (/^\d{1,2}$/.test(nm) && ci >= 2) nm = lines[ci - 2];
+              var restLines = (um[2] || "") + " " + (lines[ci + 2] || "");
+              pushItem(nm, qm[1], um[1], restLines);
+            }
+            /* name on one line, "qty UoM date" on the next */
+            var qm2 = lines[ci].match(new RegExp("^([\\d][\\d,OolI]*)\\s+(" + uomPat + "|PG|PE)\\b(.*)$", "i"));
+            if (qm2 && ci >= 1 && !/^\d+$/.test(lines[ci - 1])) {
+              pushItem(lines[ci - 1], qm2[1], qm2[2], qm2[3] || "");
+            }
+          }
+        }
+        /* OCR sometimes drops the UoM column entirely: name / qty / date
+           on separate lines. UoM stays blank for the user to confirm. */
+        if (!out.items.length) {
+          for (var ni = 0; ni < lines.length - 2; ni++) {
+            var nqm = lines[ni + 1].match(/^([\d][\d,OolI]*)$/);
+            if (!nqm || !/[a-z]/i.test(lines[ni])) continue;
+            if (!findDateIn(lines[ni + 2])) continue;
+            if (/^(total|item name|quantity|possible|approvals)/i.test(lines[ni])) continue;
+            pushItem(lines[ni], nqm[1], "", lines[ni + 2]);
+          }
+        }
+        /* last resort: scan the joined text for SI-led rows */
+        if (!out.items.length) {
+          var rowRe = new RegExp("(?:^|\\|)\s*\\d{1,2}\\s+([A-Za-z][^|]{2,70}?)\\s+([\\d][\\d,OolI]*)\\s*(" + uomPat + "|PG|PE)\\b([^|]*)", "gi");
+          var rm;
+          while ((rm = rowRe.exec(joined)) !== null) pushItem(rm[1], rm[2], rm[3] || rm[4], rm[5] || "");
+        }
         if (!out.date) {
           var allDates = joined.match(/(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},?\s+\d{4}/gi) || [];
           for (var i = 0; i < allDates.length; i++) {
@@ -3432,14 +3476,121 @@
           document.head.appendChild(sc);
         });
       }
+      function loadTesseract() {
+        if (typeof Tesseract !== "undefined") return Promise.resolve();
+        /* jsdelivr first: the worker, core and language data also come
+           from there, so one reachable CDN is enough */
+        return loadScriptOnce("https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js")
+          .catch(function () {
+            return loadScriptOnce("https://cdnjs.cloudflare.com/ajax/libs/tesseract.js/5.1.1/tesseract.min.js");
+          });
+      }
+      function withTimeout(promise, ms, message) {
+        return Promise.race([promise, new Promise(function (_, reject) {
+          setTimeout(function () { reject(new Error(message)); }, ms);
+        })]);
+      }
+      /* Upscale small photos, cap huge ones, grayscale + contrast so
+         printed table text reads cleanly on a phone camera shot. */
+      function preprocessForOcr(source) {
+        var draw = function (img, w, h) {
+          var scale = Math.min(2.2, Math.max(1, 2000 / w));
+          if (w * scale > 2600) scale = 2600 / w;
+          var canvas = document.createElement("canvas");
+          canvas.width = Math.round(w * scale);
+          canvas.height = Math.round(h * scale);
+          var ctx = canvas.getContext("2d");
+          ctx.fillStyle = "#fff";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          try {
+            var data = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            var px = data.data;
+            for (var i = 0; i < px.length; i += 4) {
+              var g = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+              g = Math.max(0, Math.min(255, (g - 150) * 1.7 + 150));
+              px[i] = px[i + 1] = px[i + 2] = g;
+            }
+            ctx.putImageData(data, 0, 0);
+          } catch (e) { /* keep the plain scaled image */ }
+          return canvas;
+        };
+        if (source && source.tagName === "CANVAS") {
+          return Promise.resolve(draw(source, source.width, source.height));
+        }
+        var viaBitmap = (typeof createImageBitmap !== "undefined")
+          ? createImageBitmap(source).then(function (bmp) { return draw(bmp, bmp.width, bmp.height); })
+          : Promise.reject(new Error("no bitmap"));
+        return viaBitmap.catch(function () {
+          return new Promise(function (resolve, reject) {
+            var url = URL.createObjectURL(source);
+            var img = new Image();
+            img.onload = function () { URL.revokeObjectURL(url); resolve(draw(img, img.naturalWidth, img.naturalHeight)); };
+            img.onerror = function () { URL.revokeObjectURL(url); reject(new Error("Could not open the photo.")); };
+            img.src = url;
+          });
+        });
+      }
+      function ocrOnce(source, psm, label) {
+        return loadTesseract().then(function () {
+          setStatus("deptStatus", "info", "Running OCR on " + esc(label) +
+            " — the first run downloads the reader, this can take a little while on a phone…");
+          return withTimeout(Tesseract.createWorker("eng", 1, {
+            workerPath: "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js",
+            corePath: "https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.0",
+            langPath: "https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng/4.0.0_best_int",
+            logger: function (m) {
+              if (m && m.status === "recognizing text") {
+                setStatus("deptStatus", "info", "Reading " + esc(label) + "… " +
+                  Math.round((m.progress || 0) * 100) + "%");
+              }
+            }
+          }), 90000, "The OCR reader could not download (network). Check the internet connection and try again.");
+        }).then(function (worker) {
+          return worker.setParameters({
+            tessedit_pageseg_mode: String(psm),
+            preserve_interword_spaces: "1"
+          }).then(function () {
+            return withTimeout(worker.recognize(source), 180000,
+              "OCR took too long on this device. Try a clearer, closer photo or the PDF.");
+          }).then(function (res) {
+            return worker.terminate().then(function () {
+              return (res && res.data && res.data.text) || "";
+            });
+          }, function (err) {
+            return worker.terminate().then(function () { throw err; });
+          });
+        });
+      }
       function ocrImage(source, label) {
-        var ready = (typeof Tesseract !== "undefined")
-          ? Promise.resolve()
-          : loadScriptOnce("https://cdnjs.cloudflare.com/ajax/libs/tesseract.js/5.1.1/tesseract.min.js");
-        return ready.then(function () {
-          setStatus("deptStatus", "info", "Running OCR on " + esc(label) + " — this can take a little while on a phone…");
-          return Tesseract.recognize(source, "eng");
-        }).then(function (res) { return (res && res.data && res.data.text) || ""; });
+        return ocrOnce(source, 4, label);
+      }
+      /* Photo: try the prepared image first; if no item row is found,
+         retry the original photo and another page mode before giving up. */
+      function ocrDeptPhoto(file) {
+        return preprocessForOcr(file).catch(function () { return null; }).then(function (prepared) {
+          var attempts = [
+            { src: file, psm: 4, label: "the PR photo" },
+            { src: file, psm: 3, label: "the PR photo (second pass)" }
+          ];
+          if (prepared) attempts.push({ src: prepared, psm: 4, label: "the PR photo (enhanced)" });
+          attempts.push({ src: file, psm: 6, label: "the PR photo (table mode)" });
+          var best = "";
+          var chain = Promise.resolve("");
+          attempts.forEach(function (a) {
+            chain = chain.then(function (text) {
+              if (text && parseDeptPRText(text).items.length) return text;
+              if (text && text.length > best.length) best = text;
+              return ocrOnce(a.src, a.psm, a.label).catch(function (err) {
+                if (!best) throw err;
+                return best;
+              });
+            });
+          });
+          return chain.then(function (text) {
+            return (text && parseDeptPRText(text).items.length) ? text : (best || text || "");
+          });
+        });
       }
       function pdfPageText(page) {
         return page.getTextContent().then(function (tc) {
@@ -3464,7 +3615,7 @@
         setStatus("deptStatus", "info", "Reading <strong>" + esc(f.name) + "</strong> on this device…");
         var textPromise;
         if (isImg) {
-          textPromise = ocrImage(f, "the PR photo");
+          textPromise = ocrDeptPhoto(f);
         } else {
           if (typeof pdfjsLib === "undefined") {
             setStatus("deptStatus", "err", "The PDF reader could not load (network). You can still fill the Review &amp; Match screen manually below.");
@@ -3510,6 +3661,11 @@
           if (!found.length) {
             applyParsedPR(parsed, "Nothing could be extracted from <strong>" + esc(f.name) + "</strong>. " +
               "<strong>Manual entry:</strong> the Review &amp; Match screen below works as a manual form — type the department PR details there. Nothing was guessed.", "err");
+          } else if (!parsed.items.length) {
+            applyParsedPR(parsed, "Some text was read from <strong>" + esc(f.name) + "</strong> (" +
+              esc(found.join(" · ")) + ") but <strong>no item row could be recognised</strong>, so the item below is blank. " +
+              "Please try a straighter, closer photo of the department PR (or its PDF), or type the items in Review &amp; Match below. " +
+              "The text that was read is shown under \u201cExtracted text\u201d.", "err");
           } else {
             applyParsedPR(parsed, "Extracted from <strong>" + esc(f.name) + "</strong>: " + esc(found.join(" · ")) +
               ". Please check every field in Review &amp; Match — extraction can misread, and unmatched products stay flagged until they are in your cost master.", "ok");
