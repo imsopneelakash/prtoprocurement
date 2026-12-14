@@ -1,0 +1,50 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.imsopneelakash.prtoprocurement'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.imsopneelakash.prtoprocurement'
+        minSdk 24
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+    }
+
+    // Stable debug signing key so updates install over previous versions.
+    // The keystore is stored base64-encoded in android/debug.keystore.b64
+    // and decoded here at build time (CI runners otherwise generate a
+    // fresh debug key per build, which breaks in-place updates).
+    signingConfigs {
+        debug {
+            def ksFile = file('../debug.keystore')
+            if (!ksFile.exists()) {
+                def b64 = file('../debug.keystore.b64').text.replaceAll('\\s', '')
+                ksFile.bytes = b64.decodeBase64()
+            }
+            storeFile ksFile
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+            storeType 'PKCS12'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+        debug {
+            minifyEnabled false
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

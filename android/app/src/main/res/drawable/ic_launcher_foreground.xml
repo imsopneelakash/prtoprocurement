@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- White document -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,22h26l14,14v50h-40z" />
+    <!-- Folded corner -->
+    <path
+        android:fillColor="#BFE3CC"
+        android:pathData="M60,22v14h14z" />
+    <!-- Green lines on the document -->
+    <path
+        android:fillColor="#0E5A2A"
+        android:pathData="M41,48h26v5h-26z" />
+    <path
+        android:fillColor="#0E5A2A"
+        android:pathData="M41,59h26v5h-26z" />
+    <path
+        android:fillColor="#0E5A2A"
+        android:pathData="M41,70h16v5h-16z" />
+    <!-- Blue cart dot accent (UOL brand blue) -->
+    <path
+        android:fillColor="#1B6FA8"
+        android:pathData="M74,74m-9,0a9,9 0,1 1,18 0a9,9 0,1 1,-18 0" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:pathData="M69.5,74l3.2,3.2l5.8,-6" />
+</vector>
